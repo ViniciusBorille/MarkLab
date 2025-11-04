@@ -1,0 +1,15 @@
+{
+  "eds": {
+    "watermark_mode": "image",
+    "watermark_text": "texto",
+    "watermark_image": "C:/Users/vinic/OneDrive/Pictures/logo_tracado_1.png",
+    "position": "top_right",
+    "opacity": 100,
+    "scale_pct": 25,
+    "rotation": 0,
+    "margin": 16,
+    "last_input_dir": "C:\\Users\\vinic\\OneDrive\\Pictures\\Screenshots",
+    "last_output_dir": "C:\\Users\\vinic\\output",
+    "font_path": ""
+  }
+}
