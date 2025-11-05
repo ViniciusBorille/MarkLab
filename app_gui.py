@@ -1,14 +1,18 @@
 # -*- coding: utf-8 -*-
 from __future__ import annotations
 
-import os
+import os 
 import csv
 import traceback
 import functools
+import time 
+import threading 
+import queue 
+import winsound 
+import sys  
 from pathlib import Path
 from typing import Dict, List, Optional, Callable
 
-# ... (importações de tk, ttkbootstrap, dnd, pil, core_logic - sem alteração) ...
 try:
     import tkinter as tk
     from tkinter import filedialog, messagebox, simpledialog, Menu 
@@ -49,7 +53,26 @@ except ImportError:
     messagebox.showerror("Erro de Módulo", "O arquivo 'core_logic.py' não foi encontrado.\n\nCertifique-se de que ele está na mesma pasta.")
     raise
 
-# ... (funções safe_ui_action, show_warning, show_info - sem alteração) ...
+# ----------------------------------------------------------------------
+# Utilitários de erro e logging da UI
+# ----------------------------------------------------------------------
+
+def get_base_path():
+    """Obtém o caminho base para o executável ou script."""
+    if hasattr(sys, '_MEIPASS'):
+        return sys._MEIPASS
+    return os.path.abspath(os.path.dirname(__file__))
+
+def _play_sound(sound_name: str):
+    """Reproduz um ficheiro .wav da pasta 'sounds' de forma assíncrona."""
+    try:
+        sound_path = os.path.join(get_base_path(), "sounds", f"{sound_name}.wav")
+        if os.path.exists(sound_path):
+            winsound.PlaySound(sound_path, winsound.SND_FILENAME | winsound.SND_ASYNC)
+    except Exception as e:
+        print(f"Aviso: Não foi possível reproduzir o som {sound_name}. Erro: {e}")
+
+
 def safe_ui_action(fn: Callable) -> Callable:
     @functools.wraps(fn)
     def wrapper(self, *args, **kwargs):
@@ -70,12 +93,22 @@ def safe_ui_action(fn: Callable) -> Callable:
     return wrapper
 
 def show_warning(msg: str) -> None:
+    _play_sound("warning") 
     try: messagebox.showwarning(core.APP_NAME, msg)
     except Exception: print("AVISO:", msg)
 
 def show_info(msg: str) -> None:
+    _play_sound("info") 
     try: messagebox.showinfo(core.APP_NAME, msg)
     except Exception: print("INFO:", msg)
+
+def show_error(msg: str) -> None:
+    _play_sound("error") 
+    try:
+        messagebox.showerror(core.APP_NAME, msg)
+    except Exception:
+        print("ERRO:", msg)
+
 
 # ----------------------------------------------------------------------
 # Aplicação Tkinter
@@ -83,27 +116,28 @@ def show_info(msg: str) -> None:
 class App(RootClass): 
     def __init__(self):
         super().__init__()
-
-        # ### MODIFICADO ###: Ordem de inicialização alterada
         
-        # 1. Inicializa o Style (se disponível)
+        self.bell = lambda: None  # Silencia o 'bip' padrão do Tkinter
+        
         if BOOTSTRAP_ENABLED:
             self.style = ttk.Style()
         
-        # 2. Carrega as settings (que agora inclui o tema)
         self.settings: Dict = core.load_settings()
-
-        # 3. Aplica o tema salvo (darkly ou litera)
         self._apply_theme()
         
         self.title(core.APP_NAME)
-        self.geometry("1100x600") 
+        self.geometry("1100x640") 
         self.resizable(True, True)
 
         self.file_list: List[str] = []
         self.tk_prev = None 
         self.presets = core.load_presets()
         
+        self.worker_thread: Optional[threading.Thread] = None
+        self.progress_queue: Optional[queue.Queue] = None
+        self.cancel_event: Optional[threading.Event] = None
+        self.processing_start_time: float = 0.0
+
         if DND_ENABLED:
             try:
                 self.drop_target_register(DND_FILES)
@@ -111,93 +145,93 @@ class App(RootClass):
             except Exception as e:
                 print(f"AVISO: Falha ao registar o drag-and-drop: {e}")
         
-        # 4. Constrói a UI
         self._build_ui()
-        
-        # 5. Popula a lista de presets
         self._refresh_preset_listbox()
 
 
     def _build_ui(self):
-        # ... (files_frame, opts, etc. - sem alteração nos widgets, apenas estilos) ...
-        
-        files_frame = ttk.Labelframe(self, text="Arquivos")
-        files_frame.pack(fill="x", padx=12, pady=8)
+        # --- Frame de Arquivos ---
+        self.files_frame = ttk.Labelframe(self, text="Arquivos")
+        self.files_frame.pack(fill="x", padx=12, pady=8)
 
         self.in_files_var = tk.StringVar(value="Nenhum arquivo selecionado")
         
-        ttk.Button(files_frame, text="Selecionar imagens...", command=self.on_pick_files, bootstyle="outline.secondary").pack(side="left", padx=8, pady=8)
-        ttk.Label(files_frame, textvariable=self.in_files_var).pack(side="left", padx=8)
-        ttk.Button(files_frame, text="Definir pasta de saída...", command=self.on_pick_output, bootstyle="outline.secondary").pack(side="left", padx=8)
+        self.select_files_btn = ttk.Button(self.files_frame, text="Selecionar imagens...", command=self.on_pick_files, bootstyle="outline.secondary")
+        self.select_files_btn.pack(side="left", padx=8, pady=8)
+        
+        ttk.Label(self.files_frame, textvariable=self.in_files_var).pack(side="left", padx=8)
+        
+        self.select_output_btn = ttk.Button(self.files_frame, text="Definir pasta de saída...", command=self.on_pick_output, bootstyle="outline.secondary")
+        self.select_output_btn.pack(side="left", padx=8)
+        
         self.out_dir_var = tk.StringVar(value=self.settings.get("last_output_dir", ""))
-        ttk.Entry(files_frame, textvariable=self.out_dir_var, width=50).pack(side="left", padx=8)
+        self.out_dir_entry = ttk.Entry(self.files_frame, textvariable=self.out_dir_var, width=50)
+        self.out_dir_entry.pack(side="left", padx=8)
 
-        opts = ttk.Labelframe(self, text="Opções de marca d'água")
-        opts.pack(fill="x", padx=12, pady=8)
-        opts.columnconfigure(4, weight=1)
+        self.open_output_btn = ttk.Button(self.files_frame, text="Abrir Pasta", command=self.on_open_output_dir, bootstyle="outline.secondary")
+        self.open_output_btn.pack(side="left", padx=(0, 8)) 
 
-        # ... (Todos os widgets de opções: Radiobutton, Label, Entry, etc. - sem alteração) ...
+        # --- Frame de Opções ---
+        self.opts_frame = ttk.Labelframe(self, text="Opções de marca d'água")
+        self.opts_frame.pack(fill="x", padx=12, pady=8)
+        self.opts_frame.columnconfigure(4, weight=1)
+
         self.wm_mode = tk.StringVar(value=self.settings.get("watermark_mode", "text"))
-        ttk.Radiobutton(opts, text="Texto", value="text", variable=self.wm_mode, command=self._refresh_mode).grid(row=0, column=0, padx=8, pady=6, sticky="w")
-        ttk.Radiobutton(opts, text="Imagem", value="image", variable=self.wm_mode, command=self._refresh_mode).grid(row=0, column=1, padx=8, pady=6, sticky="w")
-        ttk.Label(opts, text="Texto:").grid(row=1, column=0, sticky="e", padx=8)
+        ttk.Radiobutton(self.opts_frame, text="Texto", value="text", variable=self.wm_mode, command=self._refresh_mode).grid(row=0, column=0, padx=8, pady=6, sticky="w")
+        ttk.Radiobutton(self.opts_frame, text="Imagem", value="image", variable=self.wm_mode, command=self._refresh_mode).grid(row=0, column=1, padx=8, pady=6, sticky="w")
+        ttk.Label(self.opts_frame, text="Texto:").grid(row=1, column=0, sticky="e", padx=8)
         self.text_var = tk.StringVar(value=self.settings.get("watermark_text", "SAMPLE"))
-        self.text_entry = ttk.Entry(opts, textvariable=self.text_var, width=40)
+        self.text_entry = ttk.Entry(self.opts_frame, textvariable=self.text_var, width=40)
         self.text_entry.grid(row=1, column=1, columnspan=3, sticky="w", padx=8)
-        ttk.Label(opts, text="Logo (PNG/JPG/…):").grid(row=2, column=0, sticky="e", padx=8)
+        ttk.Label(self.opts_frame, text="Logo (PNG/JPG/…):").grid(row=2, column=0, sticky="e", padx=8)
         self.wm_img_var = tk.StringVar(value=self.settings.get("watermark_image", ""))
-        self.wm_img_entry = ttk.Entry(opts, textvariable=self.wm_img_var, width=40)
+        self.wm_img_entry = ttk.Entry(self.opts_frame, textvariable=self.wm_img_var, width=40)
         self.wm_img_entry.grid(row=2, column=1, sticky="w", padx=8)
-        self.wm_img_btn = ttk.Button(opts, text="Escolher...", command=self.on_pick_wm_image, bootstyle="outline.secondary")
+        self.wm_img_btn = ttk.Button(self.opts_frame, text="Escolher...", command=self.on_pick_wm_image, bootstyle="outline.secondary")
         self.wm_img_btn.grid(row=2, column=2, sticky="w", padx=4)
-        ttk.Label(opts, text="Fonte TTF (opcional):").grid(row=3, column=0, sticky="e", padx=8)
+        ttk.Label(self.opts_frame, text="Fonte TTF (opcional):").grid(row=3, column=0, sticky="e", padx=8)
         self.font_var = tk.StringVar(value=self.settings.get("font_path", ""))
-        self.font_entry = ttk.Entry(opts, textvariable=self.font_var, width=40)
+        self.font_entry = ttk.Entry(self.opts_frame, textvariable=self.font_var, width=40)
         self.font_entry.grid(row=3, column=1, sticky="w", padx=8)
-        self.font_btn = ttk.Button(opts, text="Escolher...", command=self.on_pick_font, bootstyle="outline.secondary")
+        self.font_btn = ttk.Button(self.opts_frame, text="Escolher...", command=self.on_pick_font, bootstyle="outline.secondary")
         self.font_btn.grid(row=3, column=2, sticky="w", padx=4)
-        ttk.Label(opts, text="Posição:").grid(row=4, column=0, sticky="e", padx=8)
+        ttk.Label(self.opts_frame, text="Posição:").grid(row=4, column=0, sticky="e", padx=8)
         self.pos_var = tk.StringVar(value=self.settings.get("position", "bottom_right"))
-        self.pos_cb = ttk.Combobox(opts, textvariable=self.pos_var, values=["top_left", "top_right", "center", "bottom_left", "bottom_right"], width=17, state="readonly")
+        self.pos_cb = ttk.Combobox(self.opts_frame, textvariable=self.pos_var, values=["top_left", "top_right", "center", "bottom_left", "bottom_right"], width=17, state="readonly")
         self.pos_cb.grid(row=4, column=1, sticky="w", padx=8)
-        ttk.Label(opts, text="Opacidade (%):").grid(row=4, column=2, sticky="e")
+        ttk.Label(self.opts_frame, text="Opacidade (%):").grid(row=4, column=2, sticky="e")
         self.opacity_var = tk.IntVar(value=int(self.settings.get("opacity", 40)))
-        ttk.Spinbox(opts, from_=0, to=100, increment=1, textvariable=self.opacity_var, width=6).grid(row=4, column=3, sticky="w", padx=8)
-        ttk.Label(opts, text="Escala (% largura):").grid(row=5, column=0, sticky="e", padx=8)
+        self.opacity_spinbox = ttk.Spinbox(self.opts_frame, from_=0, to=100, increment=1, textvariable=self.opacity_var, width=6)
+        self.opacity_spinbox.grid(row=4, column=3, sticky="w", padx=8)
+        ttk.Label(self.opts_frame, text="Escala (% largura):").grid(row=5, column=0, sticky="e", padx=8)
         self.scale_var = tk.IntVar(value=int(self.settings.get("scale_pct", 20)))
-        ttk.Spinbox(opts, from_=1, to=100, increment=1, textvariable=self.scale_var, width=6).grid(row=5, column=1, sticky="w", padx=8)
-        ttk.Label(opts, text="Rotação (°):").grid(row=5, column=2, sticky="e")
+        self.scale_spinbox = ttk.Spinbox(self.opts_frame, from_=1, to=100, increment=1, textvariable=self.scale_var, width=6)
+        self.scale_spinbox.grid(row=5, column=1, sticky="w", padx=8)
+        ttk.Label(self.opts_frame, text="Rotação (°):").grid(row=5, column=2, sticky="e")
         self.rot_var = tk.IntVar(value=int(self.settings.get("rotation", 0)))
-        ttk.Spinbox(opts, from_=-180, to=180, increment=1, textvariable=self.rot_var, width=6).grid(row=5, column=3, sticky="w", padx=8)
-        ttk.Label(opts, text="Margem (px):").grid(row=6, column=0, sticky="e", padx=8)
+        self.rot_spinbox = ttk.Spinbox(self.opts_frame, from_=-180, to=180, increment=1, textvariable=self.rot_var, width=6)
+        self.rot_spinbox.grid(row=5, column=3, sticky="w", padx=8)
+        ttk.Label(self.opts_frame, text="Margem (px):").grid(row=6, column=0, sticky="e", padx=8)
         self.margin_var = tk.IntVar(value=int(self.settings.get("margin", 16)))
-        ttk.Spinbox(opts, from_=0, to=200, increment=1, textvariable=self.margin_var, width=6).grid(row=6, column=1, sticky="w", padx=8)
+        self.margin_spinbox = ttk.Spinbox(self.opts_frame, from_=0, to=200, increment=1, textvariable=self.margin_var, width=6)
+        self.margin_spinbox.grid(row=6, column=1, sticky="w", padx=8)
 
-        # --- Painel de Presets ---
-        presets_frame = ttk.Labelframe(opts, text="Presets")
-        presets_frame.grid(row=0, column=4, rowspan=7, sticky="nsew", padx=10, pady=5)
-        presets_frame.columnconfigure(0, weight=1)
-        presets_frame.rowconfigure(0, weight=1) 
-
-        list_container = ttk.Frame(presets_frame)
+        self.presets_frame = ttk.Labelframe(self.opts_frame, text="Presets")
+        self.presets_frame.grid(row=0, column=4, rowspan=7, sticky="nsew", padx=10, pady=5)
+        self.presets_frame.columnconfigure(0, weight=1)
+        self.presets_frame.rowconfigure(0, weight=1) 
+        list_container = ttk.Frame(self.presets_frame)
         list_container.grid(row=0, column=0, columnspan=2, sticky="nsew", padx=5, pady=5)
         list_container.rowconfigure(0, weight=1)
         list_container.columnconfigure(0, weight=1)
-        
         self.preset_scrollbar = ttk.Scrollbar(list_container, orient="vertical")
         self.preset_listbox = tk.Listbox(list_container, yscrollcommand=self.preset_scrollbar.set, exportselection=False)
         self.preset_scrollbar.config(command=self.preset_listbox.yview)
-        
         self.preset_scrollbar.pack(side="right", fill="y")
         self.preset_listbox.pack(side="left", fill="both", expand=True)
-        
-        # ### REMOVIDO ###: Estilização manual movida para o helper '_update_widget_colors'
-        
         self.preset_listbox.bind("<Double-Button-1>", self.on_apply_preset)
-
-        btn_frame = ttk.Frame(presets_frame)
+        btn_frame = ttk.Frame(self.presets_frame)
         btn_frame.grid(row=1, column=0, columnspan=2, pady=5)
-        
         self.apply_preset_btn = ttk.Button(btn_frame, text="Aplicar", command=self.on_apply_preset, bootstyle="primary")
         self.apply_preset_btn.pack(side="left", padx=5)
         self.save_preset_btn = ttk.Button(btn_frame, text="Salvar", command=self.on_save_preset, bootstyle="outline.info")
@@ -205,30 +239,39 @@ class App(RootClass):
         self.delete_preset_btn = ttk.Button(btn_frame, text="Apagar", command=self.on_delete_preset, bootstyle="outline.danger")
         self.delete_preset_btn.pack(side="left", padx=5)
 
-        # --- Frame de Ações (embaixo) ---
-        actions = ttk.Frame(self)
-        actions.pack(fill="x", padx=12, pady=8)
+        actions_frame = ttk.Frame(self)
+        actions_frame.pack(fill="x", padx=12, pady=8)
         
-        self.process_btn = ttk.Button(actions, text="Processar Lote", command=self.on_process_batch, bootstyle="primary")
+        self.process_btn = ttk.Button(actions_frame, text="Processar Lote", command=self.on_process_batch, bootstyle="primary")
         self.process_btn.pack(side="left", padx=6)
         
-        ttk.Button(actions, text="Salvar Ajustes", command=self.on_save_settings, bootstyle="outline.secondary").pack(side="left", padx=6)
-        ttk.Button(actions, text="Pré-visualizar 1ª imagem", command=self.on_preview_one, bootstyle="outline.secondary").pack(side="left", padx=6)
+        self.save_settings_btn = ttk.Button(actions_frame, text="Salvar Ajustes", command=self.on_save_settings, bootstyle="outline.secondary")
+        self.save_settings_btn.pack(side="left", padx=6)
+        
+        self.preview_btn = ttk.Button(actions_frame, text="Pré-visualizar 1ª imagem", command=self.on_preview_one, bootstyle="outline.secondary")
+        self.preview_btn.pack(side="left", padx=6)
 
-        # ### NOVO ###: Botão de alternar tema, alinhado à direita
-        self.theme_toggle_btn = ttk.Button(actions, text="Alternar Tema", command=self.on_toggle_theme, bootstyle="outline.secondary")
+        self.theme_toggle_btn = ttk.Button(actions_frame, text="Alternar Tema", command=self.on_toggle_theme, bootstyle="outline.secondary")
         self.theme_toggle_btn.pack(side="right", padx=6)
+
+        self.progress_frame = ttk.Frame(self)
+        
+        self.progress_label_var = tk.StringVar(value="Iniciando...")
+        self.progress_label = ttk.Label(self.progress_frame, textvariable=self.progress_label_var)
+        self.progress_label.pack(side="left", padx=8, fill="x", expand=True)
+        
+        self.progress_bar = ttk.Progressbar(self.progress_frame, orient='horizontal', mode='determinate')
+        self.progress_bar.pack(side="left", padx=8, fill="x", expand=True)
+
+        self.cancel_btn = ttk.Button(self.progress_frame, text="Cancelar", command=self.on_cancel_processing, bootstyle="danger")
+        self.cancel_btn.pack(side="right", padx=8)
 
         prev_frame = ttk.Labelframe(self, text="Pré-visualização")
         prev_frame.pack(fill="both", expand=True, padx=12, pady=8)
         self.preview = tk.Label(prev_frame, anchor="center")
         self.preview.pack(fill="both", expand=True)
         
-        # ### REMOVIDO ###: Estilização manual movida para o helper '_update_widget_colors'
-        
         self._refresh_mode()
-        
-        # ### NOVO ###: Aplica as cores corretas aos widgets non-ttk no arranque
         self._update_widget_colors()
 
         
@@ -240,7 +283,6 @@ class App(RootClass):
 
     # ---------------- Handlers (com @safe_ui_action) ----------------
     
-    # ... (on_pick_files, on_pick_output, on_pick_wm_image, on_pick_font - sem alteração) ...
     @safe_ui_action
     def on_pick_files(self):
         paths = filedialog.askopenfilenames(title="Selecione imagens", filetypes=[("Imagens", ".png;.jpg;.jpeg;.webp;.bmp"), ("Todos", ".*")], initialdir=self.settings.get("last_input_dir", str(Path.home())))
@@ -257,6 +299,21 @@ class App(RootClass):
     def on_pick_output(self):
         out_dir = filedialog.askdirectory(title="Escolha a pasta de saída", initialdir=self.out_dir_var.get())
         if out_dir: self.out_dir_var.set(out_dir)
+
+    @safe_ui_action
+    def on_open_output_dir(self):
+        out_dir = self.out_dir_var.get().strip()
+        if not out_dir:
+            show_warning("A pasta de saída não foi definida.")
+            return
+        norm_path = os.path.normpath(out_dir)
+        if not os.path.isdir(norm_path):
+            show_warning(f"A pasta não existe (ou não é um diretório):\n{norm_path}")
+            return
+        try:
+            os.startfile(norm_path)
+        except Exception as e:
+            show_error(f"Não foi possível abrir a pasta:\n{e}")
 
     @safe_ui_action
     def on_pick_wm_image(self):
@@ -276,7 +333,6 @@ class App(RootClass):
                 return
             self.font_var.set(p)
 
-    # ... (on_save_settings, on_apply_preset, on_save_preset, on_delete_preset - sem alteração) ...
     @safe_ui_action
     def on_save_settings(self):
         self._pull_settings_from_ui()
@@ -331,7 +387,6 @@ class App(RootClass):
             self._refresh_preset_listbox() 
             show_info(f"Preset '{selected_name}' apagado.")
 
-    # ... (on_preview_one, on_process_batch, on_drop_files - sem alteração) ...
     @safe_ui_action
     def on_preview_one(self):
         if not self.file_list:
@@ -367,21 +422,6 @@ class App(RootClass):
         self.preview.configure(image=self.tk_prev)
 
     @safe_ui_action
-    def on_process_batch(self):
-        if not self.file_list:
-            show_warning("Selecione imagens para processar.")
-            return
-        out_dir = self.out_dir_var.get().strip()
-        s = self._collect_current_settings()
-        errs = core.validate_settings(s, file_list=self.file_list, out_dir=out_dir)
-        if errs:
-            messagebox.showerror(core.APP_NAME, "Erros de validação:\n- " + "\n- ".join(errs))
-            return
-        core.save_settings(s) 
-        core.process_batch(self.file_list, s, out_dir, core.DEFAULT_LOG_FILE)
-        show_info(f"Processamento finalizado.\nSaída: {out_dir}\nLog: {core.DEFAULT_LOG_FILE}")
-
-    @safe_ui_action
     def on_drop_files(self, event):
         if not DND_ENABLED: return 
         try: paths = self.tk.splitlist(event.data)
@@ -402,55 +442,183 @@ class App(RootClass):
         if skipped > 0: info_msg += f"\n{skipped} arquivo(s) ignorado(s) (extensão ou caminho inválido)."
         show_info(info_msg)
 
+    # ---------------- Lógica de Processamento (Threads) ----------------
+
+    @safe_ui_action
+    def on_process_batch(self):
+        if self.worker_thread and self.worker_thread.is_alive():
+            show_warning("Um processo já está em andamento.")
+            return
+
+        if not self.file_list:
+            show_warning("Selecione imagens para processar.")
+            return
+        out_dir = self.out_dir_var.get().strip()
+        s = self._collect_current_settings()
+        errs = core.validate_settings(s, file_list=self.file_list, out_dir=out_dir)
+        if errs:
+            messagebox.showerror(core.APP_NAME, "Erros de validação:\n- " + "\n- ".join(errs))
+            return
+
+        core.save_settings(s)
+        
+        self._set_controls_state(enabled=False)
+        self.progress_frame.pack(fill="x", padx=12, pady=(0, 8))
+        self.progress_bar["value"] = 0
+        self.progress_bar["maximum"] = len(self.file_list)
+        self.progress_label_var.set("Iniciando...")
+        self.cancel_btn.config(state="normal", text="Cancelar")
+
+        self.progress_queue = queue.Queue()
+        self.cancel_event = threading.Event()
+        self.processing_start_time = time.time()
+
+        self.worker_thread = threading.Thread(
+            target=core.process_batch,
+            args=(
+                self.file_list, 
+                s, 
+                out_dir, 
+                core.DEFAULT_LOG_FILE,
+                self.progress_queue,
+                self.cancel_event
+            ),
+            daemon=True 
+        )
+        
+        self.worker_thread.start()
+        self.after(100, self.check_progress_queue)
+
+    @safe_ui_action
+    def on_cancel_processing(self):
+        if self.cancel_event:
+            self.progress_label_var.set("Cancelando, por favor aguarde...")
+            self.cancel_event.set()
+            self.cancel_btn.config(state="disabled", text="Cancelando...")
+
+    # ### CORRIGIDO ###: Lógica de loop para esvaziar a fila primeiro
+    def check_progress_queue(self):
+        """Verifica a fila de progresso da thread e atualiza a UI."""
+        
+        # Processa TODAS as mensagens na fila primeiro
+        while True:
+            try:
+                msg = self.progress_queue.get(block=False)
+            except queue.Empty:
+                # A fila está vazia, sai do loop 'while'
+                break
+
+            # Se chegámos aqui, é porque lemos uma mensagem
+            if msg[0] == "progress":
+                count, total = msg[1], msg[2]
+                self.progress_bar["value"] = count
+                
+                elapsed = time.time() - self.processing_start_time
+                if count > 0 and elapsed > 0:
+                    time_per_file = elapsed / count
+                    remaining_files = total - count
+                    remaining_time = remaining_files * time_per_file
+                    
+                    if remaining_time > 60:
+                        label_text = f"Processando {count}/{total} (Restam: {remaining_time/60:.0f} min)"
+                    else:
+                        label_text = f"Processando {count}/{total} (Restam: {remaining_time:.0f} s)"
+                    self.progress_label_var.set(label_text)
+                else:
+                    self.progress_label_var.set(f"Processando {count}/{total}...")
+            
+            elif msg[0] == "cancelled":
+                self.on_processing_finished(cancelled=True)
+                return # Para de verificar
+                
+            elif msg[0] == "done":
+                self.on_processing_finished(cancelled=False)
+                return # Para de verificar
+
+        # Se saímos do loop 'while', a fila está vazia.
+        # Agora, verificamos se a thread ainda está viva.
+        if self.worker_thread and self.worker_thread.is_alive():
+            # Se sim, agenda a próxima verificação
+            self.after(100, self.check_progress_queue)
+        else:
+            # Se não, a thread morreu SEM enviar "done" ou "cancelled".
+            # Este é o VERDADEIRO erro inesperado.
+            self.on_processing_finished(cancelled=False, unexpected=True)
+
+    def on_processing_finished(self, cancelled: bool = False, unexpected: bool = False):
+        self.progress_frame.pack_forget() 
+        self._set_controls_state(enabled=True) 
+        
+        self.worker_thread = None
+        self.progress_queue = None
+        self.cancel_event = None
+
+        if cancelled:
+            show_warning("Processamento cancelado pelo utilizador.")
+        elif unexpected:
+            show_error("Ocorreu um erro inesperado e o processamento parou.")
+        else:
+            out_dir = self.out_dir_var.get().strip()
+            show_info(f"Processamento finalizado!\nSaída: {out_dir}\nLog: {core.DEFAULT_LOG_FILE}")
+
     # ---------------- Helpers ----------------
     
-    # ### NOVO ###: Handler para alternar o tema
+    def _set_controls_state(self, enabled: bool):
+        """Ativa ou desativa os controlos principais da UI."""
+        state = "normal" if enabled else "disabled"
+        
+        self.select_files_btn.config(state=state)
+        self.select_output_btn.config(state=state)
+        self.open_output_btn.config(state=state) 
+        self.process_btn.config(state=state)
+        self.save_settings_btn.config(state=state)
+        self.preview_btn.config(state=state)
+        self.theme_toggle_btn.config(state=state)
+        
+        self.apply_preset_btn.config(state=state)
+        self.save_preset_btn.config(state=state)
+        self.delete_preset_btn.config(state=state)
+        
+        for frame in [self.opts_frame, self.files_frame]:
+            for widget in frame.winfo_children():
+                widget_type = widget.winfo_class()
+                if widget_type in ('TEntry', 'TSpinbox', 'TCombobox', 'TRadiobutton', 'TButton'):
+                    if widget == self.open_output_btn:
+                        continue
+                    widget.configure(state=state)
+        
+        self.process_btn.config(text="Processar Lote" if enabled else "Processando...", state=state)
+
     @safe_ui_action
     def on_toggle_theme(self):
-        """Alterna entre o tema claro (litera) e escuro (darkly)."""
         if not BOOTSTRAP_ENABLED:
             show_warning("O 'ttkbootstrap' não está instalado. Não é possível trocar o tema.")
             return
         
-        # 1. Determina o novo tema
         current_theme = self.settings.get("theme", "dark")
         new_theme = "light" if current_theme == "dark" else "dark"
         self.settings['theme'] = new_theme
         
-        # 2. Aplica o novo tema
         self._apply_theme()
-        
-        # 3. Re-estiliza os widgets especiais
         self._update_widget_colors()
-        
-        # 4. Salva a preferência
         core.save_settings(self.settings)
 
-    # ### NOVO ###: Helper para aplicar o tema ao 'style'
     def _apply_theme(self):
-        """Aplica o tema (darkly/litera) ao style."""
         if not BOOTSTRAP_ENABLED:
             return
         try:
-            # 'litera' é o tema claro, 'darkly' é o tema escuro
             theme_name = 'litera' if self.settings.get('theme') == 'light' else 'darkly'
             self.style.theme_use(theme_name)
         except tk.TclError:
-            pass # Falha se o tema não existir
+            pass 
 
-    # ### NOVO ###: Helper para re-estilizar widgets non-ttk
     def _update_widget_colors(self):
-        """Atualiza cores de widgets non-ttk (tk.Label, tk.Listbox)"""
         if not BOOTSTRAP_ENABLED:
             return
         
-        # Espera que os widgets existam.
-        # Usa 'try' para evitar erros se algum widget for removido.
         try:
-            # Atualiza o fundo da pré-visualização
             self.preview.configure(background=self.style.colors.bg)
             
-            # Atualiza a Listbox
             self.preset_listbox.configure(
                 background=self.style.colors.inputbg,
                 foreground=self.style.colors.inputfg,
@@ -460,9 +628,8 @@ class App(RootClass):
                 highlightthickness=0
             )
         except Exception:
-            pass # Falha silenciosa se os widgets ainda não existirem
+            pass 
 
-    # ... (_apply_settings_to_ui, _pull_settings_from_ui, _collect_current_settings, _refresh_mode - sem alteração) ...
     def _apply_settings_to_ui(self, settings: Dict):
         self.wm_mode.set(settings.get("watermark_mode", "text"))
         self.text_var.set(settings.get("watermark_text", "SAMPLE"))
@@ -492,7 +659,6 @@ class App(RootClass):
             "margin": int(self.margin_var.get()),
             "last_output_dir": self.out_dir_var.get(),
             "font_path": self.font_var.get(),
-            # Mantém o tema que já está salvo
             "theme": self.settings.get("theme", "dark") 
         })
         return base
@@ -502,8 +668,10 @@ class App(RootClass):
         state_text = "normal" if is_text else "disabled"
         state_img = "disabled" if is_text else "normal"
         state_font = "normal" if is_text else "disabled" 
-        self.text_entry.configure(state=state_text)
-        self.font_entry.configure(state=state_font)
-        self.font_btn.configure(state=state_font)
-        self.wm_img_entry.configure(state=state_img)
-        self.wm_img_btn.configure(state=state_img)
+
+        if hasattr(self, 'text_entry'):
+            self.text_entry.configure(state=state_text)
+            self.font_entry.configure(state=state_font)
+            self.font_btn.configure(state=state_font)
+            self.wm_img_entry.configure(state=state_img)
+            self.wm_img_btn.configure(state=state_img)
