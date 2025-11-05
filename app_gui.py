@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 from __future__ import annotations
 
 import os 
@@ -53,18 +52,12 @@ except ImportError:
     messagebox.showerror("Erro de Módulo", "O arquivo 'core_logic.py' não foi encontrado.\n\nCertifique-se de que ele está na mesma pasta.")
     raise
 
-# ----------------------------------------------------------------------
-# Utilitários de erro e logging da UI
-# ----------------------------------------------------------------------
-
 def get_base_path():
-    """Obtém o caminho base para o executável ou script."""
     if hasattr(sys, '_MEIPASS'):
         return sys._MEIPASS
     return os.path.abspath(os.path.dirname(__file__))
 
 def _play_sound(sound_name: str):
-    """Reproduz um ficheiro .wav da pasta 'sounds' de forma assíncrona."""
     try:
         sound_path = os.path.join(get_base_path(), "sounds", f"{sound_name}.wav")
         if os.path.exists(sound_path):
@@ -109,15 +102,11 @@ def show_error(msg: str) -> None:
     except Exception:
         print("ERRO:", msg)
 
-
-# ----------------------------------------------------------------------
-# Aplicação Tkinter
-# ----------------------------------------------------------------------
 class App(RootClass): 
     def __init__(self):
         super().__init__()
         
-        self.bell = lambda: None  # Silencia o 'bip' padrão do Tkinter
+        self.bell = lambda: None  
         
         if BOOTSTRAP_ENABLED:
             self.style = ttk.Style()
@@ -150,7 +139,6 @@ class App(RootClass):
 
 
     def _build_ui(self):
-        # --- Frame de Arquivos ---
         self.files_frame = ttk.Labelframe(self, text="Arquivos")
         self.files_frame.pack(fill="x", padx=12, pady=8)
 
@@ -171,7 +159,6 @@ class App(RootClass):
         self.open_output_btn = ttk.Button(self.files_frame, text="Abrir Pasta", command=self.on_open_output_dir, bootstyle="outline.secondary")
         self.open_output_btn.pack(side="left", padx=(0, 8)) 
 
-        # --- Frame de Opções ---
         self.opts_frame = ttk.Labelframe(self, text="Opções de marca d'água")
         self.opts_frame.pack(fill="x", padx=12, pady=8)
         self.opts_frame.columnconfigure(4, weight=1)
@@ -281,8 +268,6 @@ class App(RootClass):
         for preset_name in sorted(self.presets.keys()):
             self.preset_listbox.insert("end", preset_name)
 
-    # ---------------- Handlers (com @safe_ui_action) ----------------
-    
     @safe_ui_action
     def on_pick_files(self):
         paths = filedialog.askopenfilenames(title="Selecione imagens", filetypes=[("Imagens", ".png;.jpg;.jpeg;.webp;.bmp"), ("Todos", ".*")], initialdir=self.settings.get("last_input_dir", str(Path.home())))
@@ -442,8 +427,6 @@ class App(RootClass):
         if skipped > 0: info_msg += f"\n{skipped} arquivo(s) ignorado(s) (extensão ou caminho inválido)."
         show_info(info_msg)
 
-    # ---------------- Lógica de Processamento (Threads) ----------------
-
     @safe_ui_action
     def on_process_batch(self):
         if self.worker_thread and self.worker_thread.is_alive():
@@ -496,19 +479,13 @@ class App(RootClass):
             self.cancel_event.set()
             self.cancel_btn.config(state="disabled", text="Cancelando...")
 
-    # ### CORRIGIDO ###: Lógica de loop para esvaziar a fila primeiro
     def check_progress_queue(self):
-        """Verifica a fila de progresso da thread e atualiza a UI."""
-        
-        # Processa TODAS as mensagens na fila primeiro
         while True:
             try:
                 msg = self.progress_queue.get(block=False)
             except queue.Empty:
-                # A fila está vazia, sai do loop 'while'
                 break
 
-            # Se chegámos aqui, é porque lemos uma mensagem
             if msg[0] == "progress":
                 count, total = msg[1], msg[2]
                 self.progress_bar["value"] = count
@@ -529,20 +506,15 @@ class App(RootClass):
             
             elif msg[0] == "cancelled":
                 self.on_processing_finished(cancelled=True)
-                return # Para de verificar
+                return 
                 
             elif msg[0] == "done":
                 self.on_processing_finished(cancelled=False)
-                return # Para de verificar
+                return 
 
-        # Se saímos do loop 'while', a fila está vazia.
-        # Agora, verificamos se a thread ainda está viva.
         if self.worker_thread and self.worker_thread.is_alive():
-            # Se sim, agenda a próxima verificação
             self.after(100, self.check_progress_queue)
         else:
-            # Se não, a thread morreu SEM enviar "done" ou "cancelled".
-            # Este é o VERDADEIRO erro inesperado.
             self.on_processing_finished(cancelled=False, unexpected=True)
 
     def on_processing_finished(self, cancelled: bool = False, unexpected: bool = False):
@@ -561,10 +533,7 @@ class App(RootClass):
             out_dir = self.out_dir_var.get().strip()
             show_info(f"Processamento finalizado!\nSaída: {out_dir}\nLog: {core.DEFAULT_LOG_FILE}")
 
-    # ---------------- Helpers ----------------
-    
     def _set_controls_state(self, enabled: bool):
-        """Ativa ou desativa os controlos principais da UI."""
         state = "normal" if enabled else "disabled"
         
         self.select_files_btn.config(state=state)

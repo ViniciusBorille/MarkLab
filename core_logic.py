@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 from __future__ import annotations
 
 import os
@@ -6,8 +5,8 @@ import json
 import csv
 import traceback
 import time
-import queue # ### NOVO ###
-import threading # ### NOVO ###
+import queue 
+import threading 
 from pathlib import Path
 from typing import Dict, List, Tuple, Optional, Callable
 
@@ -17,22 +16,14 @@ except ImportError:
     print("FATAL: Biblioteca 'Pillow' não encontrada. Instale com: pip install pillow")
     raise
 
-# ----------------------------------------------------------------------
-# Constantes
-# ----------------------------------------------------------------------
 APP_NAME = "Marca d'Água — GUI"
 DEFAULT_SETTINGS_FILE = "settings.json"
 DEFAULT_LOG_FILE = "process_log.csv"
-PRESETS_FILE = "presets.json" # ### NOVO ###
+PRESETS_FILE = "presets.json" 
 
 SUPPORTED_IMG_EXT = {".png", ".jpg", ".jpeg", ".webp", ".bmp"}
 
-# ----------------------------------------------------------------------
-# Configurações (Settings)
-# ----------------------------------------------------------------------
-
 def load_settings(path: str = DEFAULT_SETTINGS_FILE) -> Dict:
-    """Carrega as configurações do JSON, usando padrões se o arquivo falhar."""
     defaults = {
         "watermark_mode": "text",
         "watermark_text": "SAMPLE",
@@ -65,10 +56,6 @@ def save_settings(settings: Dict, path: str = DEFAULT_SETTINGS_FILE) -> bool:
     except Exception:
         return False
 
-# ----------------------------------------------------------------------
-# Configurações (Presets)
-# ----------------------------------------------------------------------
-
 def load_presets(path: str = PRESETS_FILE) -> Dict[str, Dict]:
     if not os.path.exists(path):
         return {}
@@ -89,10 +76,6 @@ def save_presets(presets: Dict[str, Dict], path: str = PRESETS_FILE) -> bool:
         return True
     except Exception:
         return False
-
-# ----------------------------------------------------------------------
-# Validação
-# ----------------------------------------------------------------------
 
 def validate_settings(settings: Dict, file_list: Optional[List[str]] = None, out_dir: Optional[str] = None) -> List[str]:
     errors = []
@@ -177,11 +160,6 @@ def validate_settings(settings: Dict, file_list: Optional[List[str]] = None, out
 
     return errors
 
-
-# ----------------------------------------------------------------------
-# Funções de imagem (helpers)
-# ----------------------------------------------------------------------
-
 def _compute_position(img_size: Tuple[int, int], wm_size: Tuple[int, int], pos: str, margin: int = 16) -> Tuple[int, int]:
     W, H = img_size
     w, h = wm_size
@@ -224,11 +202,6 @@ def _save_image_with_suffix(img_rgba: Image.Image, src_path: str, out_dir: str) 
         raise PermissionError("Sem permissão para gravar arquivo na pasta de saída.") from e
     except OSError as e:
         raise OSError("Falha ao salvar a imagem processada (disco cheio? caminho inválido?).") from e
-
-
-# ----------------------------------------------------------------------
-# Lógica de Processamento (com wrappers)
-# ----------------------------------------------------------------------
 
 def apply_watermark_text(
     image_path: str,
@@ -304,8 +277,6 @@ def apply_watermark_image(
     result = Image.alpha_composite(base, layer)
     return _save_image_with_suffix(result, image_path, output_path)
 
-
-# ### MODIFICADO ###: Função atualizada para progresso e cancelamento
 def process_batch(
     file_paths: List[str], 
     settings: Dict, 
@@ -314,7 +285,6 @@ def process_batch(
     progress_queue: Optional[queue.Queue] = None,
     cancel_event: Optional[threading.Event] = None
 ) -> None:
-    """Processa uma lista de arquivos, reportando progresso e permitindo cancelamento."""
     
     os.makedirs(output_dir, exist_ok=True)
     log_exists = os.path.exists(log_file)
@@ -328,13 +298,10 @@ def process_batch(
         total_files = len(file_paths)
         
         for p in file_paths:
-            # --- Início: Verificação de Cancelamento ---
             if cancel_event and cancel_event.is_set():
                 if progress_queue:
-                    # Informa a UI que o loop parou por cancelamento
                     progress_queue.put(("cancelled", processed_count))
-                break # Sai do loop 'for'
-            # --- Fim: Verificação de Cancelamento ---
+                break 
                 
             out_path = ""
             try:
@@ -372,16 +339,10 @@ def process_batch(
             except Exception as e:
                 writer.writerow([p, "error", "", f"{type(e).__name__}: {e}"])
             
-            # --- Início: Reporte de Progresso ---
             processed_count += 1
             if progress_queue:
-                # Envia uma mensagem para a fila (UI)
                 progress_queue.put(("progress", processed_count, total_files))
-            # --- Fim: Reporte de Progresso ---
 
-    # --- Início: Reporte de Conclusão ---
     if progress_queue:
-        # Se não tiver sido cancelado, envia "done"
         if not (cancel_event and cancel_event.is_set()):
             progress_queue.put(("done", processed_count))
-    # --- Fim: Reporte de Conclusão ---
